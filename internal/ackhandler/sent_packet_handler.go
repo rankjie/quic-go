@@ -347,9 +347,19 @@ func (h *sentPacketHandler) SentPacket(
 	p.SendTime = t
 	p.EncryptionLevel = encLevel
 	p.Length = size
-	p.Frames = frames
+	if len(frames) > 0 && len(frames) <= len(p.inlineFrames) {
+		copy(p.inlineFrames[:], frames)
+		p.Frames = p.inlineFrames[:len(frames)]
+	} else {
+		p.Frames = frames
+	}
 	p.LargestAcked = largestAcked
-	p.StreamFrames = streamFrames
+	if len(streamFrames) > 0 && len(streamFrames) <= len(p.inlineStreamFrames) {
+		copy(p.inlineStreamFrames[:], streamFrames)
+		p.StreamFrames = p.inlineStreamFrames[:len(streamFrames)]
+	} else {
+		p.StreamFrames = streamFrames
+	}
 	p.IsPathMTUProbePacket = isPathMTUProbePacket
 	p.isPathProbePacket = isPathProbePacket
 	isAckEliciting := p.IsAckEliciting()
@@ -579,8 +589,16 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 	ackedPackets = nil    //nolint:ineffassign // This is just to be on the safe side.
 	clear(h.ackedPackets) // make sure the memory is released
 	h.ackedPackets = h.ackedPackets[:0]
-	h.ackedPacketsInfo = nil //nolint:ineffassign // This is just to be on the safe side.
-	h.lostPacketsInfo = nil  //nolint:ineffassign // This is just to be on the safe side.
+	if cap(h.ackedPacketsInfo) > 1024 {
+		h.ackedPacketsInfo = nil
+	} else {
+		h.ackedPacketsInfo = h.ackedPacketsInfo[:0]
+	}
+	if cap(h.lostPacketsInfo) > 1024 {
+		h.lostPacketsInfo = nil
+	} else {
+		h.lostPacketsInfo = h.lostPacketsInfo[:0]
+	}
 
 	// Reset the pto_count unless the client is unsure if the server has validated the client's address.
 	if h.peerCompletedAddressValidation {
@@ -1276,6 +1294,8 @@ func (h *sentPacketHandler) queueFramesForRetransmission(p *packet) {
 	}
 	p.StreamFrames = nil
 	p.Frames = nil
+	clear(p.inlineStreamFrames[:])
+	clear(p.inlineFrames[:])
 }
 
 func (h *sentPacketHandler) ResetForRetry(now monotime.Time) {

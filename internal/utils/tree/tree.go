@@ -180,6 +180,20 @@ func (t *Btree[T]) Len() int {
 	return t.len
 }
 
+// Single returns a pointer to the sole value in the tree when Len() == 1, or nil otherwise.
+// Callers modifying the returned value in-place must call InvalidateValues.
+func (t *Btree[T]) Single() *T {
+	if t.len != 1 || t.root == nil {
+		return nil
+	}
+	return &t.root.Value
+}
+
+// InvalidateValues clears any cached Values() slice after an in-place value update.
+func (t *Btree[T]) InvalidateValues() {
+	t.values = nil
+}
+
 // Head returns the first value in the tree
 func (t *Btree[T]) Head() *T {
 	if t.root == nil {

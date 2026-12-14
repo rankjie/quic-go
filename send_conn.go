@@ -2,6 +2,7 @@ package quic
 
 import (
 	"net"
+	"net/netip"
 	"sync/atomic"
 
 	"github.com/apernet/quic-go/internal/protocol"
@@ -22,8 +23,26 @@ type sendConn interface {
 }
 
 type remoteAddrInfo struct {
-	addr net.Addr
-	oob  []byte
+	addr     net.Addr
+	addrPort netip.AddrPort
+	info     packetInfo
+	oob      []byte
+}
+
+func udpAddrPort(addr net.Addr) netip.AddrPort {
+	if ua, ok := addr.(*net.UDPAddr); ok {
+		return ua.AddrPort()
+	}
+	return netip.AddrPort{}
+}
+
+func makeOOBWithSpare(info packetInfo) []byte {
+	oob := info.OOB()
+	// Reserve spare capacity so UDP_SEGMENT and ECN control messages can be appended without allocating.
+	l := len(oob)
+	out := make([]byte, l, l+64)
+	copy(out, oob)
+	return out
 }
 
 type sconn struct {
@@ -54,18 +73,16 @@ func newSendConn(c rawConn, remote net.Addr, info packetInfo, logger utils.Logge
 		}
 	}
 
-	oob := info.OOB()
-	// increase oob slice capacity, so we can add the UDP_SEGMENT and ECN control messages without allocating
-	l := len(oob)
-	oob = append(oob, make([]byte, 64)...)[:l]
 	sc := &sconn{
 		rawConn:   c,
 		localAddr: localAddr,
 		logger:    logger,
 	}
 	sc.remoteAddrInfo.Store(&remoteAddrInfo{
-		addr: remote,
-		oob:  oob,
+		addr:     remote,
+		addrPort: udpAddrPort(remote),
+		info:     info,
+		oob:      makeOOBWithSpare(info),
 	})
 	return sc
 }
@@ -115,17 +132,27 @@ func (c *sconn) capabilities() connCapabilities {
 }
 
 func (c *sconn) ChangeRemoteAddr(addr net.Addr, info packetInfo) {
+	ap := udpAddrPort(addr)
+	if ai := c.remoteAddrInfo.Load(); ai != nil && ai.info == info {
+		if ai.addr == addr || (ap.IsValid() && ai.addrPort == ap) {
+			return
+		}
+	}
 	c.remoteAddrInfo.Store(&remoteAddrInfo{
-		addr: addr,
-		oob:  info.OOB(),
+		addr:     addr,
+		addrPort: ap,
+		info:     info,
+		oob:      makeOOBWithSpare(info),
 	})
 }
 
 func (c *sconn) SetRemoteAddr(addr net.Addr) {
+	ap := udpAddrPort(addr)
 	for {
 		ai := c.remoteAddrInfo.Load()                    // load the current value of the pointer, so we can swap it
 		newAi := *ai                                     // make a copy, so we can swap the pointer
 		newAi.addr = addr                                // update the address
+		newAi.addrPort = ap                              // keep cached AddrPort in sync
 		if c.remoteAddrInfo.CompareAndSwap(ai, &newAi) { // if the pointer was swapped, we're done
 			break
 		}

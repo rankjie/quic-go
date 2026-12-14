@@ -42,9 +42,14 @@ func isECNDisabledUsingEnv() bool {
 	return err == nil && disabled
 }
 
+type addrPortWriter interface {
+	WriteMsgUDPAddrPort(b, oob []byte, addr netip.AddrPort) (n, oobn int, err error)
+}
+
 type oobConn struct {
 	OOBCapablePacketConn
-	batchConn batchConn
+	batchConn      batchConn
+	addrPortWriter addrPortWriter
 
 	readPos uint8
 	// Packets received from the kernel, but not yet returned by ReadPacket().
@@ -121,9 +126,11 @@ func newConn(c OOBCapablePacketConn, supportsDF bool, disableGSO bool) (*oobConn
 		// preallocate the [][]byte
 		msgs[i].Buffers = make([][]byte, 1)
 	}
+	apw, _ := c.(addrPortWriter)
 	oobConn := &oobConn{
 		OOBCapablePacketConn: c,
 		batchConn:            bc,
+		addrPortWriter:       apw,
 		messages:             msgs,
 		readPos:              batchSize,
 		cap: connCapabilities{
@@ -251,7 +258,14 @@ func (c *oobConn) WritePacket(b []byte, addr net.Addr, packetInfoOOB []byte, gso
 			}
 		}
 	}
-	n, _, err := c.WriteMsgUDP(b, oob, addr.(*net.UDPAddr))
+	remoteUDPAddr := addr.(*net.UDPAddr)
+	if c.addrPortWriter != nil {
+		if ap := remoteUDPAddr.AddrPort(); ap.IsValid() {
+			n, _, err := c.addrPortWriter.WriteMsgUDPAddrPort(b, oob, ap)
+			return n, err
+		}
+	}
+	n, _, err := c.WriteMsgUDP(b, oob, remoteUDPAddr)
 	return n, err
 }
 
@@ -295,9 +309,21 @@ func (info *packetInfo) OOB() []byte {
 	return nil
 }
 
+func growZero(b []byte, n int) []byte {
+	start := len(b)
+	if cap(b)-start >= n {
+		b = b[:start+n]
+		clear(b[start:])
+		return b
+	}
+	out := make([]byte, start+n)
+	copy(out, b)
+	return out
+}
+
 func appendIPv4ECNMsg(b []byte, val protocol.ECN) []byte {
 	startLen := len(b)
-	b = append(b, make([]byte, unix.CmsgSpace(ecnIPv4DataLen))...)
+	b = growZero(b, unix.CmsgSpace(ecnIPv4DataLen))
 	h := (*unix.Cmsghdr)(unsafe.Pointer(&b[startLen]))
 	h.Level = syscall.IPPROTO_IP
 	h.Type = unix.IP_TOS
@@ -312,7 +338,7 @@ func appendIPv4ECNMsg(b []byte, val protocol.ECN) []byte {
 func appendIPv6ECNMsg(b []byte, val protocol.ECN) []byte {
 	startLen := len(b)
 	const dataLen = 4
-	b = append(b, make([]byte, unix.CmsgSpace(dataLen))...)
+	b = growZero(b, unix.CmsgSpace(dataLen))
 	h := (*unix.Cmsghdr)(unsafe.Pointer(&b[startLen]))
 	h.Level = syscall.IPPROTO_IPV6
 	h.Type = unix.IPV6_TCLASS

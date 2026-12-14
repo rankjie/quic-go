@@ -86,6 +86,24 @@ func TestFrameSorterSimpleCases(t *testing.T) {
 	require.False(t, s.HasMoreData())
 }
 
+func TestFrameSorterInOrderNoAlloc(t *testing.T) {
+	s := newFrameSorter()
+	payload := make([]byte, 1200)
+	// Warm up s.queue map bucket.
+	require.NoError(t, s.Push(payload, 0, nil))
+	_, _, _ = s.Pop()
+
+	offset := protocol.ByteCount(len(payload))
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := s.Push(payload, offset, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = s.Pop()
+		offset += protocol.ByteCount(len(payload))
+	})
+	require.Zero(t, allocs)
+}
+
 // Usually, it's not a good idea to test the implementation details.
 // However, we need to make sure that the frame sorter handles gaps correctly,
 // in particular when overlapping stream data is received.

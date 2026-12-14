@@ -10,10 +10,12 @@ var pool sync.Pool
 
 func init() {
 	pool.New = func() any {
-		return &StreamFrame{
+		f := &StreamFrame{
 			Data:     make([]byte, 0, protocol.MaxPacketBufferSize),
 			fromPool: true,
 		}
+		f.putBackFn = f.PutBack
+		return f
 	}
 }
 

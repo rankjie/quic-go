@@ -16,7 +16,8 @@ type StreamFrame struct {
 	Fin            bool
 	DataLenPresent bool
 
-	fromPool bool
+	fromPool  bool
+	putBackFn func()
 }
 
 func ParseStreamFrame(b []byte, typ FrameType, _ protocol.Version) (*StreamFrame, int, error) {
@@ -188,4 +189,17 @@ func (f *StreamFrame) MaybeSplitOffFrame(maxSize protocol.ByteCount, version pro
 
 func (f *StreamFrame) PutBack() {
 	putStreamFrame(f)
+}
+
+// PutBackFunc returns a reusable callback that calls PutBack, or nil if the
+// frame was not obtained from the pool. Using this avoids per-frame method
+// value allocations when passing the release hook into frameSorter.
+func (f *StreamFrame) PutBackFunc() func() {
+	if !f.fromPool {
+		return nil
+	}
+	if f.putBackFn == nil {
+		f.putBackFn = f.PutBack
+	}
+	return f.putBackFn
 }

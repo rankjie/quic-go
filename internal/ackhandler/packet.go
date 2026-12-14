@@ -25,6 +25,11 @@ type packet struct {
 
 	includedInBytesInFlight bool
 	isPathProbePacket       bool
+
+	// Inline storage for the common 1-2 frame case so SentPacket does not
+	// retain caller scratch slices or require per-packet slice allocations.
+	inlineStreamFrames [2]StreamFrame
+	inlineFrames       [2]Frame
 }
 
 func (p *packet) Outstanding() bool {
@@ -56,5 +61,7 @@ func getPacket() *packet {
 func putPacket(p *packet) {
 	p.Frames = nil
 	p.StreamFrames = nil
+	clear(p.inlineFrames[:])
+	clear(p.inlineStreamFrames[:])
 	packetPool.Put(p)
 }

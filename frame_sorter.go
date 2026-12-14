@@ -54,6 +54,20 @@ func (s *frameSorter) push(data []byte, offset protocol.ByteCount, doneCb func()
 
 	start := offset
 	end := offset + protocol.ByteCount(len(data))
+
+	// Fast path for in-order or duplicate frames when only one gap exists.
+	if single := s.gapTree.Single(); single != nil {
+		if end <= single.Start {
+			return errDuplicateStreamData
+		}
+		if start == single.Start && end < single.End {
+			single.Start = end
+			s.gapTree.InvalidateValues()
+			s.queue[start] = frameSorterEntry{Data: data, DoneCb: doneCb}
+			return nil
+		}
+	}
+
 	covInterval := utils.ByteInterval{Start: start, End: end}
 
 	gaps := s.gapTree.Match(covInterval)

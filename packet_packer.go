@@ -149,6 +149,11 @@ type packetPacker struct {
 	// chaosProtection applies Chrome's chaos protection to Initial packets.
 	// See appendChaosProtectedPayload.
 	chaosProtection bool
+
+	// Reusable 2-element scratch buffers for 1-RTT AppendPacket; SentPacket copies
+	// slices of len <= 2 into pooled packet inline storage before the next pack.
+	streamFramesBuf [2]ackhandler.StreamFrame
+	framesBuf       [2]ackhandler.Frame
 }
 
 const DatagramFrameMaxPeekTimes = 10
@@ -559,9 +564,22 @@ func (p *packetPacker) appendPacket(
 	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
 	connID := p.getDestConnID()
 	hdrLen := wire.ShortHeaderLen(connID, pnLen)
-	pl := p.maybeGetShortHeaderPacket(sealer, hdrLen, maxPacketSize, onlyAck, now, v)
+	maxPayloadSize := maxPacketSize - hdrLen - protocol.ByteCount(sealer.Overhead())
+	clear(p.streamFramesBuf[:])
+	clear(p.framesBuf[:])
+	pl := p.maybeGetAppDataPacketWithBufs(
+		maxPayloadSize, onlyAck, true, now, v,
+		p.framesBuf[:0:len(p.framesBuf)],
+		p.streamFramesBuf[:0:len(p.streamFramesBuf)],
+	)
 	if pl.length == 0 {
 		return shortHeaderPacket{}, errNothingToPack
+	}
+	if len(pl.frames) == 0 {
+		pl.frames = nil
+	}
+	if len(pl.streamFrames) == 0 {
+		pl.streamFrames = nil
 	}
 	kp := sealer.KeyPhase()
 
@@ -713,7 +731,18 @@ func (p *packetPacker) maybeGetAppDataPacket(
 	now monotime.Time,
 	v protocol.Version,
 ) payload {
-	pl := p.composeNextPacket(maxPayloadSize, onlyAck, ackAllowed, now, v)
+	return p.maybeGetAppDataPacketWithBufs(maxPayloadSize, onlyAck, ackAllowed, now, v, nil, nil)
+}
+
+func (p *packetPacker) maybeGetAppDataPacketWithBufs(
+	maxPayloadSize protocol.ByteCount,
+	onlyAck, ackAllowed bool,
+	now monotime.Time,
+	v protocol.Version,
+	framesBuf []ackhandler.Frame,
+	streamFramesBuf []ackhandler.StreamFrame,
+) payload {
+	pl := p.composeNextPacket(maxPayloadSize, onlyAck, ackAllowed, now, v, framesBuf, streamFramesBuf)
 
 	// check if we have anything to send
 	if len(pl.frames) == 0 && len(pl.streamFrames) == 0 {
@@ -740,6 +769,8 @@ func (p *packetPacker) composeNextPacket(
 	onlyAck, ackAllowed bool,
 	now monotime.Time,
 	v protocol.Version,
+	framesBuf []ackhandler.Frame,
+	streamFramesBuf []ackhandler.StreamFrame,
 ) payload {
 	if onlyAck {
 		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true); ack != nil {
@@ -752,7 +783,10 @@ func (p *packetPacker) composeNextPacket(
 	hasData := p.framer.HasData()
 	hasRetransmission := p.retransmissionQueue.HasData(protocol.Encryption1RTT)
 
-	var pl payload
+	pl := payload{
+		frames:       framesBuf,
+		streamFrames: streamFramesBuf,
+	}
 	if ackAllowed {
 		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, !hasRetransmission && !hasData); ack != nil {
 			ack.Truncate(maxPayloadSize, v)
