@@ -294,6 +294,49 @@ func TestServerRejectsPriorityUpdateForPush(t *testing.T) {
 	}
 }
 
+func TestServerToleratesControlStreamEndAfterSettings(t *testing.T) {
+	t.Run("closed", func(t *testing.T) {
+		testServerToleratesControlStreamEndAfterSettings(t, func(str *quic.SendStream) {
+			require.NoError(t, str.Close())
+		})
+	})
+	t.Run("reset", func(t *testing.T) {
+		testServerToleratesControlStreamEndAfterSettings(t, func(str *quic.SendStream) {
+			str.CancelWrite(42)
+		})
+	})
+}
+
+func testServerToleratesControlStreamEndAfterSettings(t *testing.T, end func(*quic.SendStream)) {
+	clientConn, serverConn := newConnPair(t)
+	go (&Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTeapot)
+		}),
+	}).ServeQUICConn(serverConn)
+
+	ctrl, err := clientConn.OpenUniStream()
+	require.NoError(t, err)
+	_, err = ctrl.Write((&settingsFrame{}).Append(quicvarint.Append(nil, streamTypeControlStream)))
+	require.NoError(t, err)
+	// Let the server parse SETTINGS before the stream ends.
+	time.Sleep(scaleDuration(20 * time.Millisecond))
+	end(ctrl)
+
+	select {
+	case <-clientConn.Context().Done():
+		t.Fatalf("server closed the connection: %v", context.Cause(clientConn.Context()))
+	case <-time.After(scaleDuration(100 * time.Millisecond)):
+	}
+
+	str, err := clientConn.OpenStream()
+	require.NoError(t, err)
+	_, err = str.Write(encodeRequest(t, httptest.NewRequest(http.MethodGet, "https://www.example.com", nil)))
+	require.NoError(t, err)
+	require.NoError(t, str.Close())
+	require.Equal(t, []string{"418"}, decodeHeader(t, str)[":status"])
+}
+
 func TestServerHandlerBodyNotRead(t *testing.T) {
 	t.Run("GET request with a body", func(t *testing.T) {
 		testServerHandlerBodyNotRead(t,

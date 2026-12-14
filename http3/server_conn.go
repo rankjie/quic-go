@@ -279,9 +279,12 @@ func (c *RawServerConn) handleControlStream(_ *quic.ReceiveStream, fp *framePars
 				c.CloseWithError(quic.ApplicationErrorCode(ErrCodeIDError), "")
 				return
 			}
+			// RFC 9114 makes this H3_CLOSED_CRITICAL_STREAM, but deployed Hysteria
+			// clients end their control stream right after SETTINGS. Once SETTINGS
+			// is in, the server needs nothing more from it, so stop reading instead
+			// of closing the connection with every proxied stream on it.
 			_, isStreamError := errors.AsType[*quic.StreamError](err)
 			if err == io.EOF || isStreamError {
-				c.CloseWithError(quic.ApplicationErrorCode(ErrCodeClosedCriticalStream), "")
 				return
 			}
 			c.CloseWithError(quic.ApplicationErrorCode(ErrCodeFrameError), "")
